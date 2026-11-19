@@ -14,7 +14,14 @@ USERNAME = "esalinas@healthec.mx"
 
 # Lista permitida: ajustar a los valores
 # reales del campo state en appointment.slot
-ESTADOS_PERMITIDOS = {"pending"}
+ESTADOS_PERMITIDOS = {
+    "draft",
+    "queued",
+    "pending",
+    "arrived",
+    "sample_start",
+    "cancelled",
+}
 
 def responder(ok, mensaje, **datos):
     print(json.dumps({

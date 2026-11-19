@@ -25,16 +25,22 @@ function ejecutarPython(id, estado) {
         }
       },
       (error, stdout, stderr) => {
+        if (stderr) {
+          console.error("Python stderr:", stderr.trim());
+        }
+
+        if (stdout && stdout.trim()) {
+          try {
+            return resolve(JSON.parse(stdout.trim()));
+          } catch {}
+        }
+
         if (error) {
-          console.error("Python:", stderr || error.message);
+          console.error("Python:", stderr || stdout || error.message);
           return reject(new Error("Falló la ejecución de Python"));
         }
 
-        try {
-          resolve(JSON.parse(stdout.trim()));
-        } catch {
-          reject(new Error("Respuesta inválida de Python"));
-        }
+        reject(new Error("Respuesta inválida de Python"));
       }
     );
   });
