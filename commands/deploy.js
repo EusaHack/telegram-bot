@@ -1,42 +1,31 @@
-const { execFile } = require("child_process");
-const { promisify } = require("util");
-const apps = require("../config/apps");
-
-const execFileAsync = promisify(execFile);
-
-let deploying = false;
+const {
+  isDeployInProgress,
+  runDeploy
+} = require("../services/deployService");
 
 module.exports = async (ctx) => {
-  if (deploying) {
+  if (isDeployInProgress()) {
     return ctx.reply("⚠️ Ya existe un despliegue en proceso.");
   }
-
-  deploying = true;
 
   await ctx.reply("🚀 Iniciando despliegue...");
 
   try {
-    const { stdout, stderr } = await execFileAsync(
-      "/bin/bash",
-      [apps.api.deployScript],
-      {
-        timeout: 120000,
-        maxBuffer: 1024 * 1024
-      }
-    );
+    const result = await runDeploy();
 
     await ctx.reply(
       "✅ Despliegue completado\n\n" +
-      (stdout || stderr || "Sin salida").slice(-3500)
+      (result.rawOutput || "Sin salida").slice(-3500)
     );
   } catch (error) {
-    console.error(error);
+    if (error && error.code === "OPERATION_IN_PROGRESS") {
+      return ctx.reply("⚠️ Ya existe un despliegue en proceso.");
+    }
 
+    console.error(error);
     await ctx.reply(
       "❌ Error durante el despliegue.\n" +
       "Revisa los logs del bot."
     );
-  } finally {
-    deploying = false;
   }
 };

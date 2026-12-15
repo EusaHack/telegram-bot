@@ -1,50 +1,11 @@
-
-const { execFile } = require("child_process");
-const path = require("path");
 const crypto = require("crypto");
+const {
+  ESTADOS_PERMITIDOS,
+  updateCitaState
+} = require("../services/citaService");
 
-const SCRIPT = path.resolve(
-  __dirname,
-  "../scripts/cambiar_cita.py"
-);
-
-const ESTADOS_PERMITIDOS = new Set(["draft","queued","pending","arrived","sample_start","cancelled"]);
 const pendientes = new Map();
 const enEjecucion = new Set();
-
-function ejecutarPython(id, estado) {
-  return new Promise((resolve, reject) => {
-    execFile(
-      "python3",
-      [SCRIPT, String(id), estado],
-      {
-        timeout: 60000,
-        maxBuffer: 1024 * 1024,
-        env: {
-          ...process.env
-        }
-      },
-      (error, stdout, stderr) => {
-        if (stderr) {
-          console.error("Python stderr:", stderr.trim());
-        }
-
-        if (stdout && stdout.trim()) {
-          try {
-            return resolve(JSON.parse(stdout.trim()));
-          } catch {}
-        }
-
-        if (error) {
-          console.error("Python:", stderr || stdout || error.message);
-          return reject(new Error("Falló la ejecución de Python"));
-        }
-
-        reject(new Error("Respuesta inválida de Python"));
-      }
-    );
-  });
-}
 
 async function citaCommand(ctx) {
   const texto = ctx.message?.text || "";
@@ -124,22 +85,21 @@ async function confirmarCita(ctx) {
       `⏳ Actualizando cita ${operacion.id}...`
     );
 
-    const resultado = await ejecutarPython(
-      operacion.id,
-      operacion.estado
-    );
+    const resultado = await updateCitaState({
+      appointmentId: operacion.id,
+      state: operacion.estado
+    });
 
     if (!resultado.ok) {
-      return ctx.reply(`❌ ${resultado.mensaje}`);
+      return ctx.reply(`❌ ${resultado.message}`);
     }
 
     await ctx.reply(
-      `✅ ${resultado.mensaje}\n\n` +
-      `📋 Cita: ${resultado.id_cita}\n` +
-      `Estado anterior: ${resultado.estado_anterior}\n` +
-      `Estado nuevo: ${resultado.estado_nuevo}`
+      `✅ ${resultado.message}\n\n` +
+      `📋 Cita: ${resultado.appointmentId}\n` +
+      `Estado anterior: ${resultado.previousState}\n` +
+      `Estado nuevo: ${resultado.newState}`
     );
-
   } catch (error) {
     console.error(error);
     await ctx.reply(

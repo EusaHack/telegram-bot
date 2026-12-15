@@ -1,44 +1,21 @@
-
-const { execFile } = require("child_process");
 const crypto = require("crypto");
-const { promisify } = require("util");
-
-const execFileAsync = promisify(execFile);
-
-const INSTANCE_ID = "i-050ba223a7a545362";
-const REGION = "us-east-1";
-const INSTANCE_NAME = "odoo-prod-server";
+const {
+  INSTANCE_ID,
+  REGION,
+  INSTANCE_NAME,
+  isEc2RebootInProgress,
+  getEc2Status,
+  rebootEc2,
+  formatEc2StatusTelegram
+} = require("../services/ec2Service");
 
 const confirmaciones = new Map();
-let reiniciando = false;
-
-async function ejecutarAWS(args) {
-  return execFileAsync("aws", args, {
-    timeout: 30000,
-    maxBuffer: 1024 * 1024
-  });
-}
 
 // Consultar estado
 async function ec2Status(ctx) {
   try {
-    const { stdout } = await ejecutarAWS([
-      "ec2",
-      "describe-instances",
-      "--instance-ids", INSTANCE_ID,
-      "--region", REGION,
-      "--query",
-      "Reservations[].Instances[].State.Name",
-      "--output", "text"
-    ]);
-
-    await ctx.reply(
-      "🖥 ESTADO EC2\n\n" +
-      `Servidor: ${INSTANCE_NAME}\n` +
-      `ID: ${INSTANCE_ID}\n` +
-      `Región: ${REGION}\n` +
-      `Estado: ${stdout.trim()}`
-    );
+    const data = await getEc2Status();
+    await ctx.reply(formatEc2StatusTelegram(data));
   } catch (error) {
     console.error("Error EC2 status:", error.message);
     await ctx.reply("❌ No se pudo consultar la instancia.");
@@ -47,7 +24,7 @@ async function ec2Status(ctx) {
 
 // Solicitar reinicio
 async function ec2Restart(ctx) {
-  if (reiniciando) {
+  if (isEc2RebootInProgress()) {
     return ctx.reply("⚠️ Ya hay un reinicio en proceso.");
   }
 
@@ -89,21 +66,14 @@ async function ec2Confirmar(ctx) {
     return ctx.reply("⌛ La confirmación expiró.");
   }
 
-  if (reiniciando) {
+  if (isEc2RebootInProgress()) {
     return ctx.reply("⚠️ Ya hay un reinicio en proceso.");
   }
-
-  reiniciando = true;
 
   try {
     await ctx.reply("🔄 Solicitando reinicio a AWS...");
 
-    await ejecutarAWS([
-      "ec2",
-      "reboot-instances",
-      "--instance-ids", INSTANCE_ID,
-      "--region", REGION
-    ]);
+    await rebootEc2();
 
     await ctx.reply(
       "✅ SOLICITUD DE REINICIO ENVIADA\n\n" +
@@ -114,14 +84,16 @@ async function ec2Confirmar(ctx) {
       "Usa /ec2_status para consultar su estado."
     );
   } catch (error) {
+    if (error && error.code === "OPERATION_IN_PROGRESS") {
+      return ctx.reply("⚠️ Ya hay un reinicio en proceso.");
+    }
+
     console.error("Error reiniciando EC2:", error.message);
 
     await ctx.reply(
       "❌ No se pudo confirmar el reinicio.\n" +
       "Revisa los logs del bot y el estado en AWS."
     );
-  } finally {
-    reiniciando = false;
   }
 }
 

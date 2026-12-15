@@ -1,24 +1,14 @@
-
-const {
-  SSMClient,
-  SendCommandCommand,
-  GetCommandInvocationCommand,
-} = require("@aws-sdk/client-ssm");
-
 const crypto = require("node:crypto");
-
-const ssm = new SSMClient({ region: "us-east-1" });
-
-const INSTANCE_ID = "i-050ba223a7a545362";
-const DOCUMENT_NAME = "RestartOdooProduction";
+const {
+  CONTAINER_NAME,
+  INSTANCE_NAME,
+  restartOdoo
+} = require("../services/odooService");
 
 const CONFIRMATION_TIMEOUT = 2 * 60 * 1000;
 
 // Códigos pendientes por usuario y chat
 const pendingConfirmations = new Map();
-
-const sleep = (ms) =>
-  new Promise((resolve) => setTimeout(resolve, ms));
 
 function registerOdooCommands(bot) {
   const authorizedUserId = String(process.env.TELEGRAM_USER_ID || "");
@@ -41,13 +31,13 @@ function registerOdooCommands(bot) {
 
     pendingConfirmations.set(key, {
       code,
-      expiresAt: Date.now() + CONFIRMATION_TIMEOUT,
+      expiresAt: Date.now() + CONFIRMATION_TIMEOUT
     });
 
     await ctx.reply(
       "⚠️ REINICIO DE ODOO EN PRODUCCIÓN\n\n" +
-      "Contenedor: odoo-app-prod\n" +
-      "Instancia: odoo-prod-server\n\n" +
+      `Contenedor: ${CONTAINER_NAME}\n` +
+      `Instancia: ${INSTANCE_NAME}\n\n` +
       `Código: ${code}\n\n` +
       `Para confirmar escribe:\n/odoo_confirmar ${code}\n\n` +
       "⏱️ El código caduca en 2 minutos."
@@ -91,92 +81,54 @@ function registerOdooCommands(bot) {
       "🔄 Enviando reinicio de Odoo a AWS Systems Manager..."
     );
 
-    let commandId;
-
     try {
-      const response = await ssm.send(
-        new SendCommandCommand({
-          InstanceIds: [INSTANCE_ID],
-          DocumentName: DOCUMENT_NAME,
-          Comment: "Reinicio solicitado desde Telegram",
-        })
-      );
+      const outcome = await restartOdoo({
+        comment: "Reinicio solicitado desde Telegram",
+        onCommandSent: async (commandId) => {
+          await ctx.reply(
+            `✅ Orden enviada a AWS.\nCommandId: ${commandId}\n\nEsperando resultado...`
+          );
+        }
+      });
 
-      commandId = response.Command?.CommandId;
-
-      if (!commandId) {
-        throw new Error("AWS no devolvió un CommandId");
+      if (outcome.status === "Success") {
+        return ctx.reply(
+          outcome.healthy
+            ? "✅ ODOO REINICIADO CORRECTAMENTE\n\n" +
+              `Contenedor: ${CONTAINER_NAME}\n` +
+              "Estado: HEALTHY\n" +
+              `CommandId: ${outcome.commandId}`
+            : "⚠️ El documento SSM terminó correctamente, " +
+              "pero no se encontró ODOO_HEALTHY.\n" +
+              `CommandId: ${outcome.commandId}`
+        );
       }
 
-      await ctx.reply(
-        `✅ Orden enviada a AWS.\nCommandId: ${commandId}\n\nEsperando resultado...`
-      );
-
-      // Consultar el resultado durante un máximo de 3 minutos.
-      for (let attempt = 0; attempt < 36; attempt++) {
-        await sleep(5000);
-
-        let result;
-
-        try {
-          result = await ssm.send(
-            new GetCommandInvocationCommand({
-              CommandId: commandId,
-              InstanceId: INSTANCE_ID,
-            })
-          );
-        } catch (error) {
-          // Puede tardar unos segundos en aparecer la ejecución.
-          if (error.name === "InvocationDoesNotExist") {
-            continue;
-          }
-          throw error;
-        }
-
-        if (
-          result.Status === "Pending" ||
-          result.Status === "InProgress" ||
-          result.Status === "Delayed"
-        ) {
-          continue;
-        }
-
-        if (result.Status === "Success") {
-          const healthy = (result.StandardOutputContent || "")
-            .includes("ODOO_HEALTHY");
-
-          return ctx.reply(
-            healthy
-              ? "✅ ODOO REINICIADO CORRECTAMENTE\n\n" +
-                "Contenedor: odoo-app-prod\n" +
-                "Estado: HEALTHY\n" +
-                `CommandId: ${commandId}`
-              : "⚠️ El documento SSM terminó correctamente, " +
-                "pero no se encontró ODOO_HEALTHY.\n" +
-                `CommandId: ${commandId}`
-          );
-        }
-
+      if (outcome.status === "TimedOut") {
         return ctx.reply(
-          "❌ Error al reiniciar Odoo.\n" +
-          `Estado: ${result.Status}\n` +
-          `Error: ${(result.StandardErrorContent || "Sin detalle").slice(0, 1500)}\n` +
-          `CommandId: ${commandId}`
+          "⏱️ No se recibió el resultado dentro de 3 minutos.\n" +
+          "El reinicio podría seguir ejecutándose.\n" +
+          `CommandId: ${outcome.commandId}`
         );
       }
 
       return ctx.reply(
-        "⏱️ No se recibió el resultado dentro de 3 minutos.\n" +
-        "El reinicio podría seguir ejecutándose.\n" +
-        `CommandId: ${commandId}`
+        "❌ Error al reiniciar Odoo.\n" +
+        `Estado: ${outcome.status}\n` +
+        `Error: ${outcome.errorDetail || "Sin detalle"}\n` +
+        `CommandId: ${outcome.commandId}`
       );
     } catch (error) {
+      if (error && error.code === "OPERATION_IN_PROGRESS") {
+        return ctx.reply("⚠️ Ya hay un reinicio de Odoo en proceso.");
+      }
+
       console.error("Error SSM Odoo:", error);
 
       return ctx.reply(
         "❌ No se pudo completar la operación SSM.\n" +
-        `Detalle: ${error.message}\n` +
-        (commandId ? `CommandId: ${commandId}` : "")
+        `Detalle: ${error.causeMessage || error.message}\n` +
+        (error.commandId ? `CommandId: ${error.commandId}` : "")
       );
     }
   });

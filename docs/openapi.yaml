@@ -1,0 +1,415 @@
+openapi: 3.0.3
+info:
+  title: Telegram Bot Watch API
+  version: 1.0.0
+  description: >
+    API HTTP privada (detrás de proxy HTTPS) para que una aplicación Huawei Watch GT 5
+    ejecute las mismas operaciones autorizadas que el bot de Telegram reutilizando
+    los servicios compartidos. Todas las operaciones de escritura requieren permisos
+    explícitos y confirmación de un solo uso por segundo canal (Telegram).
+servers:
+  - url: https://TU_DOMINIO/api/v1
+    description: Producción detrás de proxy inverso HTTPS (Nginx/Caddy -> 127.0.0.1:3050)
+  - url: http://127.0.0.1:3050/api/v1
+    description: Entorno local únicamente en loopback
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: >
+        Token opaco de alta entropía obtenido vía /auth/pair (recomendado, caducidad corta)
+        o WATCH_API_READ_TOKEN (estrictamente solo lectura).
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+        pattern: '^[A-Za-z0-9._:-]{8,128}$'
+      description: Clave opcional para evitar duplicación de solicitudes de escritura.
+  schemas:
+    SuccessEnvelope:
+      type: object
+      required: [ok, message, data, requestId]
+      properties:
+        ok:
+          type: boolean
+          enum: [true]
+        message:
+          type: string
+        data:
+          type: object
+        requestId:
+          type: string
+    ErrorEnvelope:
+      type: object
+      required: [ok, message, error, requestId]
+      properties:
+        ok:
+          type: boolean
+          enum: [false]
+        message:
+          type: string
+        error:
+          type: object
+          required: [code]
+          properties:
+            code:
+              type: string
+            details:
+              type: object
+        requestId:
+          type: string
+    PendingConfirmationData:
+      type: object
+      required: [operationId, status, expiresIn, confirmationChannel]
+      properties:
+        operationId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [pending_confirmation]
+        expiresIn:
+          type: integer
+          example: 120
+        confirmationChannel:
+          type: string
+          enum: [telegram]
+
+paths:
+  /health:
+    get:
+      summary: Estado mínimo de disponibilidad (sin detalles internos)
+      responses:
+        '200':
+          description: Servicio disponible
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessEnvelope'
+        '429':
+          description: Límite de solicitudes excedido
+
+  /auth/pair:
+    post:
+      summary: Intercambia un código de emparejamiento generado por /watch_pair en Telegram
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pairingCode]
+              properties:
+                pairingCode:
+                  type: string
+                deviceName:
+                  type: string
+                  maxLength: 64
+      responses:
+        '200':
+          description: Token de sesión emitido
+        '400':
+          description: Código con formato inválido
+        '401':
+          description: Código inválido o expirado
+        '429':
+          description: Límite de intentos excedido
+
+  /auth/revoke:
+    post:
+      summary: Revoca inmediatamente el token activo del reloj
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Token revocado
+        '401':
+          description: No autorizado
+
+  /server:
+    get:
+      summary: Estado de CPU, RAM, disco raíz y uptime del servidor (/server)
+      security:
+        - bearerAuth: []
+      x-required-scope: server:read
+      responses:
+        '200':
+          description: Métricas reales del servidor
+        '401':
+          description: No autorizado
+        '403':
+          description: Permisos insuficientes
+        '503':
+          description: Error consultando el servidor
+
+  /pm2:
+    get:
+      summary: Lista de procesos administrados por PM2 (/pm2)
+      security:
+        - bearerAuth: []
+      x-required-scope: pm2:read
+      responses:
+        '200':
+          description: Procesos PM2
+        '401':
+          description: No autorizado
+        '403':
+          description: Permisos insuficientes
+        '503':
+          description: Error consultando PM2
+
+  /logs:
+    get:
+      summary: Logs sanitizados de la aplicación permitida (/logs)
+      security:
+        - bearerAuth: []
+      x-required-scope: logs:read
+      parameters:
+        - name: lines
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 30
+        - name: app
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [api]
+            default: api
+      responses:
+        '200':
+          description: Registros sanitizados
+        '400':
+          description: Parámetro fuera de rango o app no permitida
+        '401':
+          description: No autorizado
+        '403':
+          description: Permisos insuficientes
+        '503':
+          description: Error consultando logs
+
+  /ec2/status:
+    get:
+      summary: Estado de la instancia EC2 fija odoo-prod-server (/ec2_status)
+      security:
+        - bearerAuth: []
+      x-required-scope: ec2:read
+      responses:
+        '200':
+          description: Estado EC2
+        '401':
+          description: No autorizado
+        '403':
+          description: Permisos insuficientes
+        '503':
+          description: Error consultando AWS EC2
+
+  /odoo/db/fecha:
+    get:
+      summary: Consulta el parámetro de fecha en PostgreSQL Odoo (/odoo_db_fecha)
+      security:
+        - bearerAuth: []
+      x-required-scope: odoo:db:read
+      responses:
+        '200':
+          description: Resultado de la consulta
+        '401':
+          description: No autorizado
+        '403':
+          description: Permisos insuficientes
+        '503':
+          description: Error consultando PostgreSQL o CA ausente
+    post:
+      summary: Solicita actualización del parámetro de prueba autorizado (deshabilitado por defecto)
+      security:
+        - bearerAuth: []
+      x-required-scope: odoo:db:write
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [date]
+              properties:
+                date:
+                  type: string
+                  pattern: '^\d{4}-\d{2}-\d{2}$'
+                  example: '2026-12-31'
+      responses:
+        '202':
+          description: Confirmación enviada por Telegram
+        '400':
+          description: Fecha inválida
+        '403':
+          description: Deshabilitado (OPERATION_DISABLED), parámetro prohibido o sin permisos
+        '409':
+          description: Conflicto de idempotencia
+        '503':
+          description: Canal Telegram no disponible
+
+  /deploy:
+    post:
+      summary: Solicita confirmación 2FA por Telegram para ejecutar scripts/deploy.sh (/deploy)
+      security:
+        - bearerAuth: []
+      x-required-scope: deploy:write
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: Confirmación pendiente enviada a Telegram
+        '401':
+          description: No autorizado
+        '403':
+          description: Permisos insuficientes
+        '409':
+          description: Despliegue en curso o conflicto de idempotencia
+        '503':
+          description: Canal Telegram no disponible
+
+  /ec2/restart:
+    post:
+      summary: Solicita confirmación 2FA por Telegram para reiniciar EC2 (/ec2_restart)
+      security:
+        - bearerAuth: []
+      x-required-scope: ec2:restart
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: Confirmación pendiente enviada a Telegram
+        '401':
+          description: No autorizado
+        '403':
+          description: Permisos insuficientes
+        '409':
+          description: Reinicio en curso o conflicto de idempotencia
+        '503':
+          description: Canal Telegram no disponible
+
+  /odoo/restart:
+    post:
+      summary: Solicita confirmación 2FA por Telegram para reiniciar Odoo vía AWS SSM (/odoo_restart)
+      security:
+        - bearerAuth: []
+      x-required-scope: odoo:restart
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: Confirmación pendiente enviada a Telegram
+        '401':
+          description: No autorizado
+        '403':
+          description: Permisos insuficientes
+        '409':
+          description: Reinicio Odoo en curso o conflicto de idempotencia
+        '503':
+          description: Canal Telegram no disponible
+
+  /cita:
+    post:
+      summary: Solicita confirmación 2FA por Telegram para actualizar estado de cita (/cita)
+      security:
+        - bearerAuth: []
+      x-required-scope: cita:write
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [appointmentId, state]
+              properties:
+                appointmentId:
+                  type: integer
+                  minimum: 1
+                state:
+                  type: string
+                  enum: [draft, queued, pending, arrived, sample_start, cancelled]
+      responses:
+        '202':
+          description: Confirmación pendiente enviada a Telegram
+        '400':
+          description: ID o estado inválido
+        '401':
+          description: No autorizado
+        '403':
+          description: Permisos insuficientes
+        '409':
+          description: Conflicto de idempotencia
+        '503':
+          description: Canal Telegram no disponible
+
+  /confirm:
+    post:
+      summary: Confirma una operación pendiente usando el código de 6 dígitos recibido en Telegram
+      security:
+        - bearerAuth: []
+      x-required-scope: operations:confirm
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operationId, code]
+              properties:
+                operationId:
+                  type: string
+                  format: uuid
+                code:
+                  type: string
+                  pattern: '^\d{6}$'
+      responses:
+        '202':
+          description: Operación confirmada y en ejecución asíncrona
+        '400':
+          description: Código incorrecto o formato inválido
+        '401':
+          description: No autorizado
+        '403':
+          description: Sin permisos o máximo de intentos superado
+        '404':
+          description: Operación no encontrada para esta identidad
+        '409':
+          description: Confirmación expirada o ya consumida
+
+  /operations/{id}:
+    get:
+      summary: Consulta el estado y resultado compacto de una operación asíncrona
+      security:
+        - bearerAuth: []
+      x-required-scope: operations:read
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Estado actual de la operación
+        '401':
+          description: No autorizado
+        '403':
+          description: Permisos insuficientes
+        '404':
+          description: Operación no encontrada

@@ -2,9 +2,10 @@
   "name": "telegram-bot",
   "version": "1.0.0",
   "description": "",
-  "main": "index.js",
+  "main": "bot.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node bot.js",
+    "test": "node --test test/*.test.js"
   },
   "repository": {
     "type": "git",
@@ -20,6 +21,7 @@
   "dependencies": {
     "@aws-sdk/client-ssm": "^3.1150.0",
     "dotenv": "^18.0.7",
+    "express": "^4.22.3",
     "node-telegram-bot-api": "^2.1.0",
     "pg": "^8.23.1"
   }
