@@ -345,7 +345,14 @@ function createWatchApiApp(options = {}) {
       const linesParam = req.query.lines;
       const appKey = req.query.app !== undefined ? String(req.query.app) : "api";
       const data = await services.logs.getAppLogs({ lines: linesParam, appKey });
-      const message = services.logs.formatLogsCompact(data);
+      const preview = data.lines
+        .filter(line => typeof line === "string")
+        .map(line => line.trim())
+        .filter(line => line && !/\binject(?:ed|ing) env\b.*\bfrom\s+\.env\b/i.test(line))
+        .slice(-3)
+        .map(line => line.length > 28 ? line.slice(0, 25) + "..." : line);
+
+      const message = preview.length ? preview.join("\n") : "Sin avisos recientes";
 
       auditRoute(req, "logs:read", "success", 200, {
         app: data.app,

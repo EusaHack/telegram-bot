@@ -502,7 +502,7 @@ test("Integración HTTP: emparejamiento, escrituras 2FA Telegram, expiración, c
 
 test("Integración HTTP: sin canal Telegram las escrituras devuelven 503 y rate limit devuelve 429", async (t) => {
   const services = buildMockServices();
-  const authService = createWatchAuthService();
+  const authService = createWatchAuthService({ staticReadToken: "", tokensJson: "" });
   const pair = authService.createPairing({
     scopes: [...READ_SCOPES, ...WRITE_SCOPES]
   });
@@ -542,7 +542,7 @@ test("Integración HTTP: sin canal Telegram las escrituras devuelven 503 y rate 
 test("Integración HTTP: POST /odoo/db/fecha habilitado solo actualiza parámetro de prueba autorizado", async (t) => {
   const telegramMessages = [];
   const services = buildMockServices();
-  const authService = createWatchAuthService();
+  const authService = createWatchAuthService({ staticReadToken: "", tokensJson: "" });
   const pair = authService.createPairing({ scopes: [...READ_SCOPES, ...WRITE_SCOPES] });
   const token = authService.exchangePairingCode({ pairingCode: pair.code }).accessToken;
 

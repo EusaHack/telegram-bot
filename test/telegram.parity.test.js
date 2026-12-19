@@ -21,7 +21,7 @@ function makeUpdate({ text, userId = 12345, chatId = 12345, chatType = "private"
 }
 
 test("Telegram bot mantiene seguridad por usuario/chat privado y comandos /start, /cita y /watch_*", async () => {
-  const authService = createWatchAuthService();
+  const authService = createWatchAuthService({ staticReadToken: "", tokensJson: "" });
   const bot = createTelegramBot({
     token: "123456:fake-token",
     userId: "12345",
