@@ -357,6 +357,134 @@ paths:
         '503':
           description: Canal Telegram no disponible
 
+  /direct/ec2/restart:
+    post:
+      summary: Reinicia EC2 directamente sin código de confirmación (requiere token de escritura)
+      security:
+        - bearerAuth: []
+      x-required-scope: ec2:restart
+      responses:
+        '200':
+          description: Solicitud de reinicio enviada a AWS EC2
+        '401':
+          description: No autorizado
+        '403':
+          description: Permisos insuficientes (requiere WATCH_API_WRITE_TOKEN o /watch_pair write)
+        '409':
+          description: Reinicio EC2 ya en curso
+        '429':
+          description: Límite de solicitudes excedido
+        '503':
+          description: Error consultando o ejecutando AWS EC2
+
+  /direct/odoo/restart:
+    post:
+      summary: Envía reinicio de Odoo vía AWS SSM directamente sin confirmación y devuelve operationId
+      security:
+        - bearerAuth: []
+      x-required-scope: odoo:restart
+      responses:
+        '202':
+          description: Comando SSM enviado; usar GET /operations/{id} para seguir progreso
+        '401':
+          description: No autorizado
+        '403':
+          description: Permisos insuficientes
+        '409':
+          description: Reinicio Odoo ya en curso
+        '429':
+          description: Límite de solicitudes excedido
+        '503':
+          description: Error enviando comando SSM
+
+  /direct/deploy:
+    post:
+      summary: Ejecuta scripts/deploy.sh directamente sin confirmación y devuelve operationId
+      security:
+        - bearerAuth: []
+      x-required-scope: deploy:write
+      responses:
+        '202':
+          description: Despliegue iniciado; usar GET /operations/{id} para consultar resultado
+        '401':
+          description: No autorizado
+        '403':
+          description: Permisos insuficientes
+        '409':
+          description: Despliegue ya en curso
+        '429':
+          description: Límite de solicitudes excedido
+
+  /direct/cita:
+    post:
+      summary: Cambia el estado de una cita directamente sin confirmación
+      security:
+        - bearerAuth: []
+      x-required-scope: cita:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [appointmentId, state]
+              properties:
+                appointmentId:
+                  type: integer
+                  minimum: 1
+                state:
+                  type: string
+                  enum: [draft, queued, pending, arrived, sample_start, cancelled]
+      responses:
+        '200':
+          description: Estado de cita actualizado
+        '400':
+          description: ID o estado inválido
+        '401':
+          description: No autorizado
+        '403':
+          description: Permisos insuficientes
+        '409':
+          description: Operación rechazada por Odoo o cita en actualización
+        '429':
+          description: Límite de solicitudes excedido
+        '503':
+          description: Error ejecutando script Python
+
+  /direct/odoo/db/fecha:
+    post:
+      summary: Actualiza la fecha del parámetro de prueba autorizado directamente (requiere WATCH_API_ALLOW_ODOO_DB_WRITE=true)
+      security:
+        - bearerAuth: []
+      x-required-scope: odoo:db:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [date]
+              properties:
+                date:
+                  type: string
+                  pattern: '^\d{4}-\d{2}-\d{2}$'
+                  example: '2026-12-31'
+      responses:
+        '200':
+          description: Parámetro de prueba actualizado
+        '400':
+          description: Fecha inválida
+        '401':
+          description: No autorizado
+        '403':
+          description: Deshabilitado (OPERATION_DISABLED), parámetro prohibido o sin permisos
+        '404':
+          description: Parámetro de prueba no encontrado en PostgreSQL
+        '429':
+          description: Límite de solicitudes excedido
+        '503':
+          description: Error PostgreSQL o CA ausente
+
   /confirm:
     post:
       summary: Confirma una operación pendiente usando el código de 6 dígitos recibido en Telegram

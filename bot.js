@@ -169,6 +169,7 @@ function createRuntime(options = {}) {
   const auditLogger = options.auditLogger || defaultAuditLogger;
   const authService = options.authService || createWatchAuthService({
     staticReadToken: env.WATCH_API_READ_TOKEN,
+    staticWriteToken: env.WATCH_API_WRITE_TOKEN,
     tokensJson: env.WATCH_API_TOKENS_JSON,
     defaultTokenTtlSeconds: Number(env.WATCH_API_TOKEN_TTL_SECONDS || 86400)
   });

@@ -45,6 +45,7 @@ function generatePairingCode(length = 8) {
 
 function createWatchAuthService({
   staticReadToken = process.env.WATCH_API_READ_TOKEN,
+  staticWriteToken = process.env.WATCH_API_WRITE_TOKEN,
   tokensJson = process.env.WATCH_API_TOKENS_JSON,
   defaultTokenTtlSeconds = Number(process.env.WATCH_API_TOKEN_TTL_SECONDS || 86400),
   pairingTtlSeconds = 120,
@@ -75,6 +76,25 @@ function createWatchAuthService({
   } else if (staticReadToken && String(staticReadToken).trim().length > 0) {
     console.warn(
       "[WatchAuth] WATCH_API_READ_TOKEN ignorado: debe tener al menos 32 caracteres de alta entropía."
+    );
+  }
+
+  // 1b. Token estático de escritura dedicado (opcional): lectura + escritura, >= 32 chars.
+  if (staticWriteToken && String(staticWriteToken).trim().length >= 32) {
+    const cleanWriteToken = String(staticWriteToken).trim();
+    sessions.set("static-write", {
+      id: "static-write",
+      deviceName: "static-write-token",
+      tokenHash: sha256Hex(cleanWriteToken),
+      scopes: new Set([...READ_SCOPES, ...WRITE_SCOPES]),
+      issuedAt: new Date(nowFn()).toISOString(),
+      expiresAt: null,
+      revoked: false,
+      type: "static_write"
+    });
+  } else if (staticWriteToken && String(staticWriteToken).trim().length > 0) {
+    console.warn(
+      "[WatchAuth] WATCH_API_WRITE_TOKEN ignorado: debe tener al menos 32 caracteres de alta entropía."
     );
   }
 

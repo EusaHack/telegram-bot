@@ -587,6 +587,149 @@ test("Integración HTTP: POST /odoo/db/fecha habilitado solo actualiza parámetr
   ]);
 });
 
+test("Integración HTTP: endpoints directos (/api/v1/direct/*) sin confirmación, con WATCH_API_WRITE_TOKEN", async (t) => {
+  const WRITE_TOKEN = "fedcba9876543210fedcba9876543210fedcba9876543210";
+  const services = buildMockServices();
+
+  services.odoo.restartOdoo = async ({ onCommandSent }) => {
+    services.calls.odooRestart += 1;
+    if (typeof onCommandSent === "function") {
+      onCommandSent("ssm-direct-123");
+    }
+    return {
+      commandId: "ssm-direct-123",
+      container: "odoo-app-prod",
+      instance: "odoo-prod-server",
+      status: "Success",
+      healthy: true
+    };
+  };
+
+  const authService = createWatchAuthService({
+    staticReadToken: STATIC_READ_TOKEN,
+    staticWriteToken: WRITE_TOKEN,
+    tokensJson: ""
+  });
+
+  const { app } = createWatchApiApp({
+    authService,
+    services,
+    allowOdooDbWrite: true,
+    env: { WATCH_API_ODOO_TEST_PARAM: "mi_erp.fecha_prueba" },
+    confirmationNotifier: null // Los endpoints directos no dependen de confirmación 2FA
+  });
+
+  const handle = await startWatchApiServer(app, { host: "127.0.0.1", port: 0 });
+  t.after(() => handle.close());
+  const baseUrl = `http://127.0.0.1:${handle.port}`;
+
+  // 1. Token de solo lectura -> 403 en todos los endpoints directos
+  for (const [path, body] of [
+    ["/api/v1/direct/ec2/restart", {}],
+    ["/api/v1/direct/odoo/restart", {}],
+    ["/api/v1/direct/deploy", {}],
+    ["/api/v1/direct/cita", { appointmentId: 21527, state: "cancelled" }],
+    ["/api/v1/direct/odoo/db/fecha", { date: "2026-12-31" }]
+  ]) {
+    const res = await fetch(`${baseUrl}${path}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${STATIC_READ_TOKEN}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(body)
+    });
+    assert.equal(res.status, 403, `Esperaba 403 en ${path} con token read-only`);
+  }
+
+  // 2. POST /direct/ec2/restart ejecuta directamente sin pedir código
+  const ec2Res = await fetch(`${baseUrl}/api/v1/direct/ec2/restart`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${WRITE_TOKEN}` }
+  });
+  assert.equal(ec2Res.status, 200);
+  const ec2Body = await ec2Res.json();
+  assert.equal(ec2Body.ok, true);
+  assert.equal(ec2Body.data.status, "reboot_requested");
+  assert.equal(services.calls.ec2Reboot, 1);
+
+  // 3. POST /direct/odoo/restart envía SSM directo y permite consultar estado en /operations/:id
+  const odooRes = await fetch(`${baseUrl}/api/v1/direct/odoo/restart`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${WRITE_TOKEN}` }
+  });
+  assert.equal(odooRes.status, 202);
+  const odooBody = await odooRes.json();
+  assert.equal(odooBody.data.commandId, "ssm-direct-123");
+  const odooFinal = await waitForOperation(baseUrl, WRITE_TOKEN, odooBody.data.operationId);
+  assert.equal(odooFinal.body.data.status, "succeeded");
+  assert.equal(services.calls.odooRestart, 1);
+
+  // 4. POST /direct/deploy inicia despliegue directo y se rastrea en /operations/:id
+  const deployRes = await fetch(`${baseUrl}/api/v1/direct/deploy`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${WRITE_TOKEN}` }
+  });
+  assert.equal(deployRes.status, 202);
+  const deployBody = await deployRes.json();
+  const deployFinal = await waitForOperation(baseUrl, WRITE_TOKEN, deployBody.data.operationId);
+  assert.equal(deployFinal.body.data.status, "succeeded");
+  assert.equal(services.calls.deploy, 1);
+
+  // 5. POST /direct/cita valida entrada y ejecuta directamente sin exponer datos clínicos
+  const badCita = await fetch(`${baseUrl}/api/v1/direct/cita`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${WRITE_TOKEN}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ appointmentId: 21527, state: "estado_invalido" })
+  });
+  assert.equal(badCita.status, 400);
+
+  const citaRes = await fetch(`${baseUrl}/api/v1/direct/cita`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${WRITE_TOKEN}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ appointmentId: 21527, state: "cancelled" })
+  });
+  assert.equal(citaRes.status, 200);
+  const citaBody = await citaRes.json();
+  assert.equal(citaBody.data.appointmentId, 21527);
+  assert.equal(citaBody.data.newState, "cancelled");
+  assert.equal("paciente" in citaBody.data, false);
+  assert.equal(services.calls.cita.length, 1);
+
+  // 6. POST /direct/odoo/db/fecha valida fecha real y actualiza solo parámetro de prueba
+  const badDate = await fetch(`${baseUrl}/api/v1/direct/odoo/db/fecha`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${WRITE_TOKEN}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ date: "2026-02-30" })
+  });
+  assert.equal(badDate.status, 400);
+
+  const dbRes = await fetch(`${baseUrl}/api/v1/direct/odoo/db/fecha`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${WRITE_TOKEN}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ date: "2026-12-31" })
+  });
+  assert.equal(dbRes.status, 200);
+  const dbBody = await dbRes.json();
+  assert.equal(dbBody.data.key, "mi_erp.fecha_prueba");
+  assert.equal(dbBody.data.value, "2026-12-31");
+  assert.deepEqual(services.calls.odooDbWrite, [
+    { date: "2026-12-31", parameterKey: "mi_erp.fecha_prueba" }
+  ]);
+});
+
 test("Runtime combinado: no inicia segundo polling en pruebas y cierra servidor HTTP ordenadamente", async () => {
   const runtime = createRuntime({
     token: "123456:fake-telegram-token",

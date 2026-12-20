@@ -44,6 +44,7 @@ function createWatchApiApp(options = {}) {
   const auditLogger = options.auditLogger || defaultAuditLogger;
   const authService = options.authService || createWatchAuthService({
     staticReadToken: env.WATCH_API_READ_TOKEN,
+    staticWriteToken: env.WATCH_API_WRITE_TOKEN,
     tokensJson: env.WATCH_API_TOKENS_JSON,
     defaultTokenTtlSeconds: Number(env.WATCH_API_TOKEN_TTL_SECONDS || 86400)
   });
@@ -611,6 +612,275 @@ function createWatchApiApp(options = {}) {
           status: pending.status,
           expiresIn: pending.expiresIn,
           confirmationChannel: pending.confirmationChannel
+        }
+      });
+    })
+  );
+
+  // --- Endpoints DIRECTOS sin código de confirmación (requieren token con permiso de escritura) ---
+  const directWriteLimiter = createRateLimiter({
+    windowMs: Number(options.directWriteRateLimitWindowMs || 60_000),
+    max: Number(options.directWriteRateLimitMax || 10),
+    keyGenerator: (req) => `direct-write:${req.auth?.identityId || req.ip || "anonymous"}`,
+    nowFn
+  });
+
+  // Sin parámetros: reinicio EC2 inmediato
+  router.post(
+    "/direct/ec2/restart",
+    requireAuth,
+    requireScope("ec2:restart"),
+    directWriteLimiter,
+    asyncHandler(async (req, res) => {
+      const result = await services.ec2.rebootEc2();
+      auditRoute(req, "direct:ec2:restart", "success", 200, {
+        instanceId: result.instanceId
+      });
+      return sendSuccess(res, {
+        status: 200,
+        message: `Reinicio EC2 enviado (${result.instanceName})`,
+        data: result
+      });
+    })
+  );
+
+  // Sin parámetros: reinicio de Odoo vía AWS SSM inmediato (espera CommandId y sigue en segundo plano)
+  router.post(
+    "/direct/odoo/restart",
+    requireAuth,
+    requireScope("odoo:restart"),
+    directWriteLimiter,
+    asyncHandler(async (req, res) => {
+      if (services.odoo.isOdooRestartInProgress()) {
+        throw new AppError("Ya hay un reinicio de Odoo en proceso.", {
+          code: "OPERATION_IN_PROGRESS",
+          httpStatus: 409
+        });
+      }
+
+      const tracked = confirmationService.startDirectOperation({
+        identityId: req.auth.identityId,
+        operation: "direct_odoo_restart",
+        requestId: req.requestId,
+        initialMessage: "Reinicio de Odoo enviado a AWS SSM"
+      });
+
+      let resolveSent;
+      let rejectSent;
+      const commandSentPromise = new Promise((resolve, reject) => {
+        resolveSent = resolve;
+        rejectSent = reject;
+      });
+      let sentSettled = false;
+
+      const execution = services.odoo
+        .restartOdoo({
+          comment: "Reinicio directo solicitado desde Watch API",
+          onCommandSent: (commandId) => {
+            tracked.updateData({ commandId }, `Reinicio Odoo en curso (${commandId})`);
+            if (!sentSettled) {
+              sentSettled = true;
+              resolveSent(commandId);
+            }
+          }
+        })
+        .then((result) => {
+          if (!sentSettled) {
+            sentSettled = true;
+            resolveSent(result.commandId || null);
+          }
+
+          if (result.status === "Success") {
+            tracked.markSucceeded({
+              message: result.healthy
+                ? "Odoo reiniciado (HEALTHY)"
+                : "SSM finalizado sin ODOO_HEALTHY",
+              data: result
+            });
+          } else if (result.status === "TimedOut") {
+            tracked.markSucceeded({
+              message: "SSM sin resultado tras 3 min",
+              data: result
+            });
+          } else {
+            tracked.markFailed(
+              new AppError(`Error al reiniciar Odoo (${result.status}).`, {
+                code: "ODOO_RESTART_FAILED",
+                httpStatus: 503
+              })
+            );
+          }
+        })
+        .catch((error) => {
+          tracked.markFailed(error);
+          if (!sentSettled) {
+            sentSettled = true;
+            rejectSent(error);
+          }
+        });
+
+      // Evitar rechazo no capturado si falla después de responder al cliente
+      execution.catch(() => {});
+
+      const commandId = await commandSentPromise;
+
+      auditRoute(req, "direct:odoo:restart", "accepted", 202, {
+        operationId: tracked.operationId,
+        commandId
+      });
+
+      return sendSuccess(res, {
+        status: 202,
+        message: commandId
+          ? `Reinicio Odoo enviado (${commandId})`
+          : "Reinicio Odoo enviado",
+        data: {
+          operationId: tracked.operationId,
+          commandId,
+          status: "running",
+          pollUrl: tracked.pollUrl
+        }
+      });
+    })
+  );
+
+  // Sin parámetros: despliegue inmediato (scripts/deploy.sh) en segundo plano con seguimiento
+  router.post(
+    "/direct/deploy",
+    requireAuth,
+    requireScope("deploy:write"),
+    directWriteLimiter,
+    asyncHandler(async (req, res) => {
+      if (services.deploy.isDeployInProgress()) {
+        throw new AppError("Ya existe un despliegue en proceso.", {
+          code: "OPERATION_IN_PROGRESS",
+          httpStatus: 409
+        });
+      }
+
+      const tracked = confirmationService.startDirectOperation({
+        identityId: req.auth.identityId,
+        operation: "direct_deploy",
+        requestId: req.requestId,
+        initialMessage: "Despliegue en ejecución"
+      });
+
+      Promise.resolve()
+        .then(() => services.deploy.runDeploy())
+        .then((result) => {
+          tracked.markSucceeded({
+            message: "Despliegue completado",
+            data: {
+              app: result.app,
+              status: result.status,
+              output: result.sanitizedOutput
+            }
+          });
+        })
+        .catch((error) => {
+          tracked.markFailed(error);
+        });
+
+      auditRoute(req, "direct:deploy", "accepted", 202, {
+        operationId: tracked.operationId
+      });
+
+      return sendSuccess(res, {
+        status: 202,
+        message: "Despliegue iniciado",
+        data: {
+          operationId: tracked.operationId,
+          status: "running",
+          pollUrl: tracked.pollUrl
+        }
+      });
+    })
+  );
+
+  // Con parámetros: cambiar estado de cita inmediatamente
+  router.post(
+    "/direct/cita",
+    requireAuth,
+    requireScope("cita:write"),
+    directWriteLimiter,
+    asyncHandler(async (req, res) => {
+      const { appointmentId, state } = req.body || {};
+      const validated = services.cita.validateCitaInput(appointmentId, state);
+      const result = await services.cita.updateCitaState(validated);
+
+      if (!result.ok) {
+        auditRoute(req, "direct:cita:write", "rejected", 409, {
+          appointmentId: validated.appointmentId,
+          state: validated.state
+        });
+        throw new AppError(result.message || "No se pudo actualizar la cita.", {
+          code: "CITA_UPDATE_REJECTED",
+          httpStatus: 409
+        });
+      }
+
+      auditRoute(req, "direct:cita:write", "success", 200, {
+        appointmentId: result.appointmentId,
+        state: result.newState
+      });
+
+      return sendSuccess(res, {
+        status: 200,
+        message: `Cita ${result.appointmentId}: ${result.previousState} -> ${result.newState}`,
+        data: {
+          appointmentId: result.appointmentId,
+          previousState: result.previousState,
+          newState: result.newState
+        }
+      });
+    })
+  );
+
+  // Con parámetro: actualizar fecha del parámetro de prueba autorizado en PostgreSQL Odoo
+  router.post(
+    "/direct/odoo/db/fecha",
+    requireAuth,
+    requireScope("odoo:db:write"),
+    directWriteLimiter,
+    asyncHandler(async (req, res) => {
+      if (!allowOdooDbWrite) {
+        auditRoute(req, "direct:odoo:db:write", "disabled", 403);
+        throw new AppError(
+          "Actualización de fecha por HTTP deshabilitada hasta autorización explícita del parámetro de prueba (WATCH_API_ALLOW_ODOO_DB_WRITE=true).",
+          {
+            code: "OPERATION_DISABLED",
+            httpStatus: 403
+          }
+        );
+      }
+
+      const { date } = req.body || {};
+      const validatedDate = services.odooDatabase.validateRealIsoDate(date);
+      const safeParamKey = services.odooDatabase.resolveAuthorizedWatchTestParam(env);
+
+      const result = await services.odooDatabase.updateOdooDateParameter({
+        date: validatedDate,
+        parameterKey: safeParamKey,
+        allowLicenseKeys: false
+      });
+
+      if (!result.updated) {
+        throw new AppError("Parámetro de prueba no encontrado en PostgreSQL.", {
+          code: "PARAMETER_NOT_FOUND",
+          httpStatus: 404
+        });
+      }
+
+      auditRoute(req, "direct:odoo:db:write", "success", 200, {
+        parameterKey: result.key
+      });
+
+      return sendSuccess(res, {
+        status: 200,
+        message: `Parámetro ${result.key} actualizado a ${result.value}`,
+        data: {
+          key: result.key,
+          value: result.value
         }
       });
     })

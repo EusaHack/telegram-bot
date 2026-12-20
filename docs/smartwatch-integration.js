@@ -86,6 +86,32 @@ export default {
   ec2() { this.request('GET', '/ec2/status'); },
   odooDbFecha() { this.request('GET', '/odoo/db/fecha'); },
 
+  // --- Escritura DIRECTA sin código de confirmación (requiere WATCH_API_WRITE_TOKEN o /watch_pair write) ---
+  directEc2Restart() {
+    this.request('POST', '/direct/ec2/restart', {});
+  },
+
+  directOdooRestart() {
+    this.request('POST', '/direct/odoo/restart', {});
+  },
+
+  directDeploy() {
+    this.request('POST', '/direct/deploy', {});
+  },
+
+  directCita(appointmentId, state) {
+    this.request('POST', '/direct/cita', {
+      appointmentId: appointmentId,
+      state: state
+    });
+  },
+
+  directOdooDbFecha(date) {
+    this.request('POST', '/direct/odoo/db/fecha', {
+      date: date
+    });
+  },
+
   // --- Escritura con confirmación 2FA por Telegram ---
   requestEc2Restart() {
     this.request('POST', '/ec2/restart', {}, {

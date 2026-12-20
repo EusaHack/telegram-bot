@@ -442,9 +442,91 @@ function createConfirmationService({
     };
   }
 
+  function startDirectOperation({
+    identityId,
+    operation,
+    requestId = null,
+    initialMessage = "Operación en ejecución"
+  }) {
+    cleanupExpired();
+
+    const operationId = crypto.randomUUID();
+    const now = nowFn();
+    const record = {
+      operationId,
+      identityId,
+      operation,
+      status: "running",
+      message: initialMessage,
+      data: null,
+      error: null,
+      createdAt: new Date(now).toISOString(),
+      startedAt: new Date(now).toISOString(),
+      finishedAt: null,
+      durationMs: null
+    };
+
+    operations.set(operationId, record);
+
+    return {
+      operationId,
+      pollUrl: `/api/v1/operations/${operationId}`,
+      updateData(data, message) {
+        if (data !== undefined) record.data = data;
+        if (message !== undefined) record.message = message;
+      },
+      markSucceeded({ message = "Operación completada", data = null } = {}) {
+        const endMs = nowFn();
+        record.status = "succeeded";
+        record.message = message;
+        record.data = data;
+        record.finishedAt = new Date(endMs).toISOString();
+        record.durationMs = Math.max(0, endMs - now);
+
+        if (auditLogger) {
+          auditLogger.log({
+            requestId,
+            channel: "watch_http",
+            identity: identityId,
+            operation,
+            outcome: "succeeded",
+            statusCode: 200,
+            durationMs: record.durationMs,
+            meta: { operationId }
+          });
+        }
+      },
+      markFailed(error) {
+        const endMs = nowFn();
+        record.status = "failed";
+        record.message =
+          error instanceof AppError ? error.message : "Error ejecutando la operación.";
+        record.error = {
+          code: error instanceof AppError ? error.code : "EXECUTION_ERROR"
+        };
+        record.finishedAt = new Date(endMs).toISOString();
+        record.durationMs = Math.max(0, endMs - now);
+
+        if (auditLogger) {
+          auditLogger.log({
+            requestId,
+            channel: "watch_http",
+            identity: identityId,
+            operation,
+            outcome: "failed",
+            statusCode: error instanceof AppError ? error.httpStatus : 500,
+            durationMs: record.durationMs,
+            meta: { operationId, errorCode: record.error.code }
+          });
+        }
+      }
+    };
+  }
+
   return {
     requestConfirmation,
     confirmAndRun,
+    startDirectOperation,
     getOperation
   };
 }
